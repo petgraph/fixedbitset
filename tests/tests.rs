@@ -84,6 +84,35 @@ fn with_blocks_too_big_range_check() {
 
 #[test]
 #[cfg_attr(target_family = "wasm", wasm_bindgen_test)]
+fn with_blocks_too_big_eq_and_hash() {
+    use core::hash::{Hash, Hasher};
+    use std::collections::hash_map::DefaultHasher;
+
+    fn hash(fb: &FixedBitSet) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        fb.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    // Two bitsets with the same length and the same in-range bits must be
+    // equal, hash equally and order equally, regardless of how they were
+    // constructed. `with_capacity_and_blocks` must not retain bits past the
+    // capacity in its final block.
+    let mut a = FixedBitSet::with_capacity(10);
+    a.insert_range(..);
+    let b = FixedBitSet::with_capacity_and_blocks(10, core::iter::repeat(!0));
+
+    assert_eq!(a.count_ones(..), b.count_ones(..));
+    assert_eq!(a, b);
+    assert_eq!(hash(&a), hash(&b));
+    assert_eq!(a.cmp(&b), core::cmp::Ordering::Equal);
+
+    // The extra bits must not be observable through the block view either.
+    assert_eq!(a.as_slice(), b.as_slice());
+}
+
+#[test]
+#[cfg_attr(target_family = "wasm", wasm_bindgen_test)]
 fn grow() {
     let mut fb = FixedBitSet::with_capacity(48);
     for i in 0..fb.len() {
