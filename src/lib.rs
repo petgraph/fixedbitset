@@ -608,7 +608,7 @@ impl FixedBitSet {
     /// is undefined behavior.
     ///
     /// # Safety
-    /// `to` must both be less than `self.len()`
+    /// Both `from` and `to` must be less than `self.len()`
     #[inline]
     pub unsafe fn copy_bit_unchecked(&mut self, from: usize, to: usize) {
         // SAFETY: Caller must ensure that `from` is within bounds.
