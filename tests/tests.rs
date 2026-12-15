@@ -84,6 +84,23 @@ fn with_blocks_too_big_range_check() {
 
 #[test]
 #[cfg_attr(target_family = "wasm", wasm_bindgen_test)]
+fn with_blocks_excess_bits_are_cleared() {
+    let fb = FixedBitSet::with_capacity_and_blocks(10, vec![usize::MAX]);
+
+    // Bits >= 10 are outside the bitset and must not be observable
+    // through any accessor, not just `contains`.
+    assert_eq!(fb.ones().collect::<Vec<_>>(), (0..10).collect::<Vec<_>>());
+    assert_eq!(fb.count_ones(..), 10);
+    assert_eq!(fb.maximum(), Some(9));
+    assert!(fb.is_full());
+
+    let mut expected = FixedBitSet::with_capacity(10);
+    expected.insert_range(..);
+    assert_eq!(fb, expected);
+}
+
+#[test]
+#[cfg_attr(target_family = "wasm", wasm_bindgen_test)]
 fn grow() {
     let mut fb = FixedBitSet::with_capacity(48);
     for i in 0..fb.len() {

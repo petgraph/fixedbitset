@@ -135,6 +135,17 @@ impl FixedBitSet {
         for (subblock, value) in bitset.as_mut_slice().iter_mut().zip(blocks) {
             *subblock = value;
         }
+        // Clear any bits at or beyond `bits` in the final block. They are
+        // outside the bitset, but `ones()`, `maximum()` and equality would
+        // otherwise observe them (e.g. `with_capacity_and_blocks(10,
+        // [usize::MAX]).ones()` yielded 0..64 while `count_ones(..)` was
+        // 10 and `contains(10)` was false).
+        let rem = bits % BITS;
+        if rem != 0 {
+            if let Some(last) = bitset.as_mut_slice().last_mut() {
+                *last &= (1 << rem) - 1;
+            }
+        }
         bitset
     }
 
