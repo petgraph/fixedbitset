@@ -700,6 +700,39 @@ fn intersection() {
 
 #[test]
 #[cfg_attr(target_family = "wasm", wasm_bindgen_test)]
+fn intersection_from_both_ends() {
+    let mut a = FixedBitSet::with_capacity(5 * BITS);
+    a.insert_range(..);
+    let mut b = FixedBitSet::with_capacity(3 * BITS + 2);
+    b.extend([0, 2, 2 * BITS, 2 * BITS + 1, 3 * BITS]);
+    // Padding in the last block must not bypass the length check in contains().
+    b.as_mut_slice()[3] |= 1 << 2;
+
+    let mut iter = a.intersection(&b);
+    assert!(iter.size_hint().1.unwrap() <= b.len());
+    assert_eq!(iter.next_back(), Some(3 * BITS));
+    assert_eq!(iter.next(), Some(0));
+    assert_eq!(iter.next_back(), Some(2 * BITS + 1));
+    assert_eq!(iter.next(), Some(2));
+    assert_eq!(iter.next(), Some(2 * BITS));
+    assert_eq!(iter.next_back(), None);
+    assert_eq!(iter.next(), None);
+    assert_eq!(iter.size_hint(), (0, Some(0)));
+
+    let mut iter = a.intersection(&b);
+    assert_eq!(iter.next(), Some(0));
+    assert_eq!(iter.next_back(), Some(3 * BITS));
+    assert_eq!(iter.count(), 3);
+
+    let mut iter = a.intersection(&b);
+    assert_eq!(iter.next(), Some(0));
+    assert_eq!(iter.next_back(), Some(3 * BITS));
+    assert_eq!(iter.next_back(), Some(2 * BITS + 1));
+    assert_eq!(iter.sum::<usize>(), 2 + 2 * BITS);
+}
+
+#[test]
+#[cfg_attr(target_family = "wasm", wasm_bindgen_test)]
 fn union() {
     let a_len = 173;
     let b_len = 137;

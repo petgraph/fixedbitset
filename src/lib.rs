@@ -38,11 +38,12 @@ use core::fmt::{Binary, Display, Error, Formatter};
 
 use core::cmp::Ordering;
 use core::hash::Hash;
-use core::iter::{Chain, FusedIterator};
+use core::iter::{once, Chain, Enumerate, FusedIterator, Zip};
 use core::mem::ManuallyDrop;
 use core::mem::MaybeUninit;
 use core::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign, BitXor, BitXorAssign, Index};
 use core::ptr::NonNull;
+use core::slice::Iter;
 pub use range::IndexRange;
 
 pub(crate) const BITS: usize = core::mem::size_of::<Block>() * 8;
@@ -843,10 +844,22 @@ impl FixedBitSet {
     }
 
     /// Returns a lazy iterator over the intersection of two `FixedBitSet`s
+    #[inline]
     pub fn intersection<'a>(&'a self, other: &'a FixedBitSet) -> Intersection<'a> {
+        let mut blocks = self.as_slice().iter().zip(other.as_slice()).enumerate();
+        // As with other.contains(), ignore bits past the end of other, even if
+        // its last block has nonzero padding.
+        let tail = other.len() % BITS;
+        let mut back = (0, 0);
+        if tail != 0 && blocks.len() == other.usize_len() {
+            if let Some((i, (a, b))) = blocks.next_back() {
+                back = (i * BITS, a & b & ((1 << tail) - 1));
+            }
+        }
         Intersection {
-            iter: self.ones(),
-            other,
+            blocks,
+            front: (0, 0),
+            back,
         }
     }
 
@@ -1162,8 +1175,38 @@ impl<'a> FusedIterator for SymmetricDifference<'a> {}
 ///
 /// This struct is created by the [`FixedBitSet::intersection`] method.
 pub struct Intersection<'a> {
-    iter: Ones<'a>,
-    other: &'a FixedBitSet,
+    blocks: Enumerate<Zip<Iter<'a, Block>, Iter<'a, Block>>>,
+    // Bit offset and unconsumed matches for each partially iterated block.
+    front: (usize, Block),
+    back: (usize, Block),
+}
+
+impl<'a> Intersection<'a> {
+    #[inline]
+    fn next_block(
+        blocks: impl Iterator<Item = (usize, (&'a Block, &'a Block))>,
+        opposite: &mut (usize, Block),
+    ) -> Option<(usize, Block)> {
+        for (i, (a, b)) in blocks {
+            let bits = a & b;
+            if bits != 0 {
+                return Some((i * BITS, bits));
+            }
+        }
+        // Once the two ends meet, drain any matches buffered at the other end.
+        if opposite.1 == 0 {
+            None
+        } else {
+            Some(core::mem::take(opposite))
+        }
+    }
+
+    #[inline]
+    fn remaining_blocks(self) -> impl Iterator<Item = (usize, Block)> + 'a {
+        once(self.front)
+            .chain(self.blocks.map(|(i, (a, b))| (i * BITS, a & b)))
+            .chain(once(self.back))
+    }
 }
 
 impl<'a> Iterator for Intersection<'a> {
@@ -1171,21 +1214,42 @@ impl<'a> Iterator for Intersection<'a> {
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        self.iter.by_ref().find(|&nxt| self.other.contains(nxt))
+        if self.front.1 == 0 {
+            self.front = Self::next_block(self.blocks.by_ref(), &mut self.back)?;
+        }
+        Some(self.front.0 + Ones::last_positive_bit_and_unset(&mut self.front.1))
     }
 
     #[inline]
     fn size_hint(&self) -> (usize, Option<usize>) {
-        self.iter.size_hint()
+        let buffered = (self.front.1.count_ones() + self.back.1.count_ones()) as usize;
+        (buffered, Some(buffered + self.blocks.len() * BITS))
+    }
+
+    #[inline]
+    fn fold<B, F: FnMut(B, Self::Item) -> B>(self, init: B, mut f: F) -> B {
+        self.remaining_blocks()
+            .fold(init, |mut acc, (base, mut bits)| {
+                while bits != 0 {
+                    acc = f(acc, base + Ones::last_positive_bit_and_unset(&mut bits));
+                }
+                acc
+            })
+    }
+
+    #[inline]
+    fn count(self) -> usize {
+        FixedBitSet::batch_count_ones(self.remaining_blocks().map(|(_, bits)| bits))
     }
 }
 
 impl<'a> DoubleEndedIterator for Intersection<'a> {
+    #[inline]
     fn next_back(&mut self) -> Option<Self::Item> {
-        self.iter
-            .by_ref()
-            .rev()
-            .find(|&nxt| self.other.contains(nxt))
+        if self.back.1 == 0 {
+            self.back = Self::next_block(self.blocks.by_ref().rev(), &mut self.front)?;
+        }
+        Some(self.back.0 + BITS - Ones::first_positive_bit_and_unset(&mut self.back.1) - 1)
     }
 }
 
