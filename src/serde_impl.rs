@@ -54,7 +54,7 @@ impl<'de> Deserialize<'de> for FixedBitSet {
                     Ok(bytes) => data.push(usize::from_le_bytes(*bytes)),
                     Err(_) => {
                         let mut bytes = [0u8; BYTES];
-                        bytes[0..BYTES].copy_from_slice(chunk);
+                        bytes[..chunk.len()].copy_from_slice(chunk);
                         data.push(usize::from_le_bytes(bytes));
                     }
                 }

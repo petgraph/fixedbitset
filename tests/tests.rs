@@ -1287,6 +1287,62 @@ fn test_serialize() {
     assert_eq!(r#"{"length":10,"data":[76,1,0,0,0,0,0,0]}"#, serialized);
 }
 
+/// Minimal deserializer that, unlike `serde_json`, can hand out borrowed bytes.
+#[cfg(feature = "serde")]
+mod bytes_input {
+    use serde::de::value::{Error, MapDeserializer};
+    use serde::de::{Deserializer, IntoDeserializer, Visitor};
+
+    pub enum Value<'a> {
+        Len(u64),
+        Bytes(&'a [u8]),
+    }
+
+    impl<'de> Deserializer<'de> for Value<'de> {
+        type Error = Error;
+
+        fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
+            match self {
+                Value::Len(n) => visitor.visit_u64(n),
+                Value::Bytes(b) => visitor.visit_borrowed_bytes(b),
+            }
+        }
+
+        serde::forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+            bytes byte_buf option unit unit_struct newtype_struct seq tuple
+            tuple_struct map struct enum identifier ignored_any
+        }
+    }
+
+    impl<'de> IntoDeserializer<'de, Error> for Value<'de> {
+        type Deserializer = Self;
+        fn into_deserializer(self) -> Self {
+            self
+        }
+    }
+
+    pub fn deserialize(length: u64, data: &[u8]) -> Result<super::FixedBitSet, Error> {
+        use serde::Deserialize;
+        let entries = [("length", Value::Len(length)), ("data", Value::Bytes(data))];
+        super::FixedBitSet::deserialize(MapDeserializer::new(entries.into_iter()))
+    }
+}
+
+#[test]
+#[cfg_attr(target_family = "wasm", wasm_bindgen_test)]
+#[cfg(feature = "serde")]
+fn test_deserialize_partial_trailing_chunk() {
+    // 10 bytes is not a multiple of the block size on either 32 or 64-bit
+    // targets, so the last chunk is shorter than a block.
+    let mut data = [0u8; 10];
+    data[0] = 0b0100_1100; // bits 2, 3 and 6
+    data[1] = 0b0000_0001; // bit 8
+    let fb = bytes_input::deserialize(10, &data).unwrap();
+    assert_eq!(fb.len(), 10);
+    assert_eq!(fb.ones().collect::<Vec<_>>(), [2, 3, 6, 8]);
+}
+
 #[test]
 #[cfg_attr(target_family = "wasm", wasm_bindgen_test)]
 fn test_is_clear() {
