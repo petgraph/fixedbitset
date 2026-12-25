@@ -807,13 +807,13 @@ impl FixedBitSet {
                 self.capacity,
             )
         };
-        let mut iter = slice.iter().copied();
+        let mut iter = slice.iter();
 
         core::mem::forget(self);
 
         IntoOnes {
-            bitset_front: iter.next().unwrap_or(0),
-            bitset_back: iter.next_back().unwrap_or(0),
+            bitset_front: iter.next().copied().unwrap_or(0),
+            bitset_back: iter.next_back().copied().unwrap_or(0),
             block_idx_front: 0,
             block_idx_back: len.saturating_sub(1) * BITS,
             remaining_blocks: iter,
@@ -1294,6 +1294,227 @@ impl FusedIterator for Masks {}
 // unbounded value and always returns an exact number of values.
 impl ExactSizeIterator for Masks {}
 
+#[cfg(target_pointer_width = "64")]
+#[inline]
+fn select_u64(v: u64, k: u32) -> u32 {
+    let c2 = v - ((v >> 1) & 0x5555_5555_5555_5555);
+    let c4 = (c2 & 0x3333_3333_3333_3333) + ((c2 >> 2) & 0x3333_3333_3333_3333);
+    let c8 = (c4 + (c4 >> 4)) & 0x0f0f_0f0f_0f0f_0f0f;
+    let s = c8.wrapping_mul(0x0101_0101_0101_0101);
+
+    let r = (k as u64 + 1).wrapping_mul(0x0101_0101_0101_0101);
+    let t = (s | 0x8080_8080_8080_8080).wrapping_sub(r) & 0x8080_8080_8080_8080;
+    let mut bit_pos = t.trailing_zeros() & !7;
+    let mut rem = k - (((s << 8) >> bit_pos) as u32 & 0xff);
+
+    let low4 = ((c4 >> bit_pos) & 0x0f) as u32;
+    if rem >= low4 {
+        rem -= low4;
+        bit_pos += 4;
+    }
+
+    let low2 = ((c2 >> bit_pos) & 0x03) as u32;
+    if rem >= low2 {
+        rem -= low2;
+        bit_pos += 2;
+    }
+
+    let low1 = ((v >> bit_pos) & 1) as u32;
+    bit_pos + (rem >= low1) as u32
+}
+
+#[cfg(any(target_pointer_width = "32", test))]
+#[inline]
+fn select_u32(v: u32, k: u32) -> u32 {
+    let c2 = v - ((v >> 1) & 0x5555_5555);
+    let c4 = (c2 & 0x3333_3333) + ((c2 >> 2) & 0x3333_3333);
+    let c8 = (c4 + (c4 >> 4)) & 0x0f0f_0f0f;
+    let s = c8.wrapping_mul(0x0101_0101);
+
+    let r = (k + 1).wrapping_mul(0x0101_0101);
+    let t = (s | 0x8080_8080).wrapping_sub(r) & 0x8080_8080;
+    let mut bit_pos = t.trailing_zeros() & !7;
+    let mut rem = k - (((s << 8) >> bit_pos) & 0xff);
+
+    let low4 = (c4 >> bit_pos) & 0x0f;
+    if rem >= low4 {
+        rem -= low4;
+        bit_pos += 4;
+    }
+
+    let low2 = (c2 >> bit_pos) & 0x03;
+    if rem >= low2 {
+        rem -= low2;
+        bit_pos += 2;
+    }
+
+    let low1 = (v >> bit_pos) & 1;
+    bit_pos + (rem >= low1) as u32
+}
+
+/// Returns the bit index (0-based from LSB) of the `k`-th set bit in `v`.
+///
+/// Caller must ensure `k < v.count_ones() as usize`.
+#[inline]
+fn select_usize(v: usize, k: usize) -> usize {
+    #[cfg(target_pointer_width = "64")]
+    {
+        select_u64(v as u64, k as u32) as usize
+    }
+    #[cfg(target_pointer_width = "32")]
+    {
+        select_u32(v as u32, k as u32) as usize
+    }
+    #[cfg(not(any(target_pointer_width = "64", target_pointer_width = "32")))]
+    {
+        let mut word = v;
+        for _ in 0..k {
+            word &= word.wrapping_sub(1);
+        }
+        word.trailing_zeros() as usize
+    }
+}
+
+#[inline]
+fn count_ones_slice(slice: &[usize]) -> usize {
+    slice.iter().map(|&block| block.count_ones() as usize).sum()
+}
+
+#[inline]
+fn count_zeroes_slice(slice: &[usize]) -> usize {
+    slice
+        .iter()
+        .map(|&block| (!block).count_ones() as usize)
+        .sum()
+}
+
+fn ones_nth_nonzero<'a>(
+    bitset_front: &mut usize,
+    bitset_back: &mut usize,
+    block_idx_front: &mut usize,
+    block_idx_back: usize,
+    remaining_blocks: &mut core::slice::Iter<'a, usize>,
+    mut n: usize,
+) -> Option<usize> {
+    let front_ones = bitset_front.count_ones() as usize;
+    if n < front_ones {
+        let bit = select_usize(*bitset_front, n);
+        *bitset_front &= (!1usize) << bit;
+        return Some(*block_idx_front + bit);
+    }
+    n -= front_ones;
+    *bitset_front = 0;
+
+    let mut slice = remaining_blocks.as_slice();
+    if let Some(max_remaining) = slice.len().checked_add(1).and_then(|w| w.checked_mul(BITS)) {
+        if n >= max_remaining {
+            *remaining_blocks = [].iter();
+            *block_idx_front = block_idx_back;
+            *bitset_back = 0;
+            return None;
+        }
+    }
+
+    let mut skipped_words = 0usize;
+    while n >= 4 * BITS && !slice.is_empty() {
+        let skip = (n / BITS).min(slice.len());
+        n -= count_ones_slice(&slice[..skip]);
+        skipped_words += skip;
+        slice = &slice[skip..];
+    }
+
+    for (i, &next_block) in slice.iter().enumerate() {
+        if next_block == 0 {
+            continue;
+        }
+        let ones = next_block.count_ones() as usize;
+        if n < ones {
+            let bit = select_usize(next_block, n);
+            *block_idx_front += (skipped_words + i + 1) * BITS;
+            *bitset_front = next_block & ((!1usize) << bit);
+            *remaining_blocks = slice[i + 1..].iter();
+            return Some(*block_idx_front + bit);
+        }
+        n -= ones;
+    }
+    *remaining_blocks = [].iter();
+
+    *block_idx_front = block_idx_back;
+    let back_ones = bitset_back.count_ones() as usize;
+    if n < back_ones {
+        let bit = select_usize(*bitset_back, n);
+        *bitset_back &= (!1usize) << bit;
+        return Some(block_idx_back + bit);
+    }
+
+    *bitset_back = 0;
+    None
+}
+
+fn ones_nth_back_nonzero<'a>(
+    bitset_front: &mut usize,
+    bitset_back: &mut usize,
+    block_idx_front: usize,
+    block_idx_back: &mut usize,
+    remaining_blocks: &mut core::slice::Iter<'a, usize>,
+    mut n: usize,
+) -> Option<usize> {
+    let back_ones = bitset_back.count_ones() as usize;
+    if n < back_ones {
+        let bit = select_usize(*bitset_back, back_ones - 1 - n);
+        *bitset_back &= (1usize << bit) - 1;
+        return Some(*block_idx_back + bit);
+    }
+    n -= back_ones;
+    *bitset_back = 0;
+
+    let mut slice = remaining_blocks.as_slice();
+    if let Some(max_remaining) = slice.len().checked_add(1).and_then(|w| w.checked_mul(BITS)) {
+        if n >= max_remaining {
+            *remaining_blocks = [].iter();
+            *block_idx_back = block_idx_front;
+            *bitset_front = 0;
+            return None;
+        }
+    }
+
+    let mut skipped_words = 0usize;
+    while n >= 4 * BITS && !slice.is_empty() {
+        let skip = (n / BITS).min(slice.len());
+        let split = slice.len() - skip;
+        n -= count_ones_slice(&slice[split..]);
+        skipped_words += skip;
+        slice = &slice[..split];
+    }
+
+    for (rev_i, &next_block) in slice.iter().rev().enumerate() {
+        if next_block == 0 {
+            continue;
+        }
+        let ones = next_block.count_ones() as usize;
+        if n < ones {
+            let bit = select_usize(next_block, ones - 1 - n);
+            *block_idx_back -= (skipped_words + rev_i + 1) * BITS;
+            *bitset_back = next_block & ((1usize << bit) - 1);
+            *remaining_blocks = slice[..slice.len() - 1 - rev_i].iter();
+            return Some(*block_idx_back + bit);
+        }
+        n -= ones;
+    }
+    *remaining_blocks = [].iter();
+
+    *block_idx_back = block_idx_front;
+    let front_ones = bitset_front.count_ones() as usize;
+    if n < front_ones {
+        let bit = select_usize(*bitset_front, front_ones - 1 - n);
+        *bitset_front &= (1usize << bit) - 1;
+        return Some(block_idx_front + bit);
+    }
+
+    *bitset_front = 0;
+    None
+}
+
 /// An  iterator producing the indices of the set bit in a set.
 ///
 /// This struct is created by the [`FixedBitSet::ones`] method.
@@ -1366,6 +1587,22 @@ impl<'a> DoubleEndedIterator for Ones<'a> {
                 - 1,
         )
     }
+
+    #[inline]
+    fn nth_back(&mut self, n: usize) -> Option<Self::Item> {
+        if n == 0 {
+            self.next_back()
+        } else {
+            ones_nth_back_nonzero(
+                &mut self.bitset_front,
+                &mut self.bitset_back,
+                self.block_idx_front,
+                &mut self.block_idx_back,
+                &mut self.remaining_blocks,
+                n,
+            )
+        }
+    }
 }
 
 impl<'a> Iterator for Ones<'a> {
@@ -1400,6 +1637,34 @@ impl<'a> Iterator for Ones<'a> {
     }
 
     #[inline]
+    fn nth(&mut self, n: usize) -> Option<Self::Item> {
+        if n == 0 {
+            self.next()
+        } else {
+            ones_nth_nonzero(
+                &mut self.bitset_front,
+                &mut self.bitset_back,
+                &mut self.block_idx_front,
+                self.block_idx_back,
+                &mut self.remaining_blocks,
+                n,
+            )
+        }
+    }
+
+    #[inline]
+    fn count(self) -> usize {
+        self.bitset_front.count_ones() as usize
+            + self.bitset_back.count_ones() as usize
+            + count_ones_slice(self.remaining_blocks.as_slice())
+    }
+
+    #[inline]
+    fn last(mut self) -> Option<Self::Item> {
+        self.next_back()
+    }
+
+    #[inline]
     fn size_hint(&self) -> (usize, Option<usize>) {
         (
             0,
@@ -1421,6 +1686,80 @@ pub struct Zeroes<'a> {
     remaining_blocks: core::slice::Iter<'a, usize>,
 }
 
+impl<'a> Zeroes<'a> {
+    #[inline]
+    fn valid_mask(block_idx: usize, len: usize) -> usize {
+        let rem = len.saturating_sub(block_idx);
+        if rem >= BITS {
+            usize::MAX
+        } else if rem == 0 {
+            0
+        } else {
+            (1usize << rem) - 1
+        }
+    }
+
+    fn nth_nonzero(&mut self, mut n: usize) -> Option<usize> {
+        let cur = self.bitset & Self::valid_mask(self.block_idx, self.len);
+        let cur_zeroes = cur.count_ones() as usize;
+        if n < cur_zeroes {
+            let bit = select_usize(cur, n);
+            self.bitset = cur & ((!1usize) << bit);
+            return Some(self.block_idx + bit);
+        }
+        n -= cur_zeroes;
+
+        let slice = self.remaining_blocks.as_slice();
+        if let Some((&last_raw, mut middle)) = slice.split_last() {
+            if let Some(max_remaining) = slice.len().checked_mul(BITS) {
+                if n >= max_remaining {
+                    self.remaining_blocks = [].iter();
+                    self.bitset = 0;
+                    return None;
+                }
+            }
+
+            let mut skipped_words = 0usize;
+            while n >= 4 * BITS && !middle.is_empty() {
+                let skip = (n / BITS).min(middle.len());
+                n -= count_zeroes_slice(&middle[..skip]);
+                skipped_words += skip;
+                middle = &middle[skip..];
+            }
+
+            for (i, &raw_block) in middle.iter().enumerate() {
+                let block = !raw_block;
+                if block == 0 {
+                    continue;
+                }
+                let zeroes = block.count_ones() as usize;
+                if n < zeroes {
+                    let bit = select_usize(block, n);
+                    let consumed = skipped_words + i + 1;
+                    self.block_idx += consumed * BITS;
+                    self.bitset = block & ((!1usize) << bit);
+                    self.remaining_blocks = slice[consumed..].iter();
+                    return Some(self.block_idx + bit);
+                }
+                n -= zeroes;
+            }
+
+            self.block_idx += slice.len() * BITS;
+            self.remaining_blocks = [].iter();
+            let last_block = !last_raw & Self::valid_mask(self.block_idx, self.len);
+            let zeroes = last_block.count_ones() as usize;
+            if n < zeroes {
+                let bit = select_usize(last_block, n);
+                self.bitset = last_block & ((!1usize) << bit);
+                return Some(self.block_idx + bit);
+            }
+        }
+
+        self.bitset = 0;
+        None
+    }
+}
+
 impl<'a> Iterator for Zeroes<'a> {
     type Item = usize; // the bit position of the '1'
 
@@ -1437,6 +1776,55 @@ impl<'a> Iterator for Zeroes<'a> {
         // The remaining zeroes beyond the length of the bitset must be excluded.
         if bit < self.len {
             Some(bit)
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    fn nth(&mut self, n: usize) -> Option<Self::Item> {
+        if n == 0 {
+            self.next()
+        } else {
+            self.nth_nonzero(n)
+        }
+    }
+
+    #[inline]
+    fn count(self) -> usize {
+        let cur = (self.bitset & Self::valid_mask(self.block_idx, self.len)).count_ones() as usize;
+        let slice = self.remaining_blocks.as_slice();
+        match slice.split_last() {
+            Some((&last_raw, middle)) => {
+                let mid = count_zeroes_slice(middle);
+                let last_idx = self.block_idx + slice.len() * BITS;
+                let last = (!last_raw & Self::valid_mask(last_idx, self.len)).count_ones() as usize;
+                cur + mid + last
+            }
+            None => cur,
+        }
+    }
+
+    #[inline]
+    fn last(self) -> Option<Self::Item> {
+        let slice = self.remaining_blocks.as_slice();
+        if let Some((&last_raw, middle)) = slice.split_last() {
+            let last_idx = self.block_idx + slice.len() * BITS;
+            let last_block = !last_raw & Self::valid_mask(last_idx, self.len);
+            if last_block != 0 {
+                return Some(last_idx + BITS - 1 - last_block.leading_zeros() as usize);
+            }
+            for (rev_i, &raw_block) in middle.iter().rev().enumerate() {
+                let block = !raw_block;
+                if block != 0 {
+                    let idx = last_idx - (rev_i + 1) * BITS;
+                    return Some(idx + BITS - 1 - block.leading_zeros() as usize);
+                }
+            }
+        }
+        let cur = self.bitset & Self::valid_mask(self.block_idx, self.len);
+        if cur != 0 {
+            Some(self.block_idx + BITS - 1 - cur.leading_zeros() as usize)
         } else {
             None
         }
@@ -1526,7 +1914,7 @@ pub struct IntoOnes {
     bitset_back: Block,
     block_idx_front: usize,
     block_idx_back: usize,
-    remaining_blocks: core::iter::Copied<core::slice::Iter<'static, usize>>,
+    remaining_blocks: core::slice::Iter<'static, usize>,
     // Keep buf along so that `remaining_blocks` remains valid.
     _buf: Vec<SimdBlock>,
 }
@@ -1579,7 +1967,7 @@ impl DoubleEndedIterator for IntoOnes {
                         return None;
                     }
                 }
-                Some(next_block) => {
+                Some(&next_block) => {
                     self.bitset_back = next_block;
                     self.block_idx_back -= BITS;
                 }
@@ -1591,6 +1979,22 @@ impl DoubleEndedIterator for IntoOnes {
                 - 1,
         )
     }
+
+    #[inline]
+    fn nth_back(&mut self, n: usize) -> Option<Self::Item> {
+        if n == 0 {
+            self.next_back()
+        } else {
+            ones_nth_back_nonzero(
+                &mut self.bitset_front,
+                &mut self.bitset_back,
+                self.block_idx_front,
+                &mut self.block_idx_back,
+                &mut self.remaining_blocks,
+                n,
+            )
+        }
+    }
 }
 
 impl Iterator for IntoOnes {
@@ -1600,7 +2004,7 @@ impl Iterator for IntoOnes {
     fn next(&mut self) -> Option<Self::Item> {
         while self.bitset_front == 0 {
             match self.remaining_blocks.next() {
-                Some(next_block) => {
+                Some(&next_block) => {
                     self.bitset_front = next_block;
                     self.block_idx_front += BITS;
                 }
@@ -1622,6 +2026,34 @@ impl Iterator for IntoOnes {
         }
 
         Some(self.block_idx_front + Self::last_positive_bit_and_unset(&mut self.bitset_front))
+    }
+
+    #[inline]
+    fn nth(&mut self, n: usize) -> Option<Self::Item> {
+        if n == 0 {
+            self.next()
+        } else {
+            ones_nth_nonzero(
+                &mut self.bitset_front,
+                &mut self.bitset_back,
+                &mut self.block_idx_front,
+                self.block_idx_back,
+                &mut self.remaining_blocks,
+                n,
+            )
+        }
+    }
+
+    #[inline]
+    fn count(self) -> usize {
+        self.bitset_front.count_ones() as usize
+            + self.bitset_back.count_ones() as usize
+            + count_ones_slice(self.remaining_blocks.as_slice())
+    }
+
+    #[inline]
+    fn last(mut self) -> Option<Self::Item> {
+        self.next_back()
     }
 
     #[inline]
@@ -1726,5 +2158,119 @@ impl BitXorAssign for FixedBitSet {
 impl BitXorAssign<&Self> for FixedBitSet {
     fn bitxor_assign(&mut self, other: &Self) {
         self.symmetric_difference_with(other);
+    }
+}
+
+#[cfg(test)]
+mod select_tests {
+    use super::*;
+
+    fn reference_select_u64(v: u64, k: u32) -> u32 {
+        let mut word = v;
+        for _ in 0..k {
+            word &= word - 1;
+        }
+        word.trailing_zeros()
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn test_select_u64() {
+        let mut samples = [
+            1u64,
+            1u64 << 63,
+            u64::MAX,
+            0x5555_5555_5555_5555,
+            0xaaaa_aaaa_aaaa_aaaa,
+            0x0101_0101_0101_0101,
+            0x8080_8080_8080_8080,
+            0x0000_0000_ffff_ffff,
+            0xffff_ffff_0000_0000,
+            0x8000_0000_0000_0001,
+            0x00ff_00ff_00ff_00ff,
+            0xff00_ff00_ff00_ff00,
+        ]
+        .to_vec();
+
+        // Single-bit and adjacent-pair boundary words
+        for b in 0..64 {
+            samples.push(1u64 << b);
+            if b + 1 < 64 {
+                samples.push((1u64 << b) | (1u64 << (b + 1)));
+            }
+        }
+
+        // Deterministic xorshift64 words
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let random_count = if cfg!(miri) { 8 } else { 256 };
+        for _ in 0..random_count {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            if state != 0 {
+                samples.push(state);
+            }
+        }
+
+        for v in samples {
+            for k in 0..v.count_ones() {
+                assert_eq!(
+                    select_u64(v, k),
+                    reference_select_u64(v, k),
+                    "select_u64 mismatch for v={:#018x}, k={}",
+                    v,
+                    k
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_select_u32() {
+        let mut samples = [
+            1u32,
+            1u32 << 31,
+            u32::MAX,
+            0x5555_5555,
+            0xaaaa_aaaa,
+            0x0101_0101,
+            0x8080_8080,
+            0x0000_ffff,
+            0xffff_0000,
+            0x8000_0001,
+            0x00ff_00ff,
+            0xff00_ff00,
+        ]
+        .to_vec();
+
+        for b in 0..32 {
+            samples.push(1u32 << b);
+            if b + 1 < 32 {
+                samples.push((1u32 << b) | (1u32 << (b + 1)));
+            }
+        }
+
+        let mut state = 0x243f_6a88u32;
+        let random_count = if cfg!(miri) { 8 } else { 256 };
+        for _ in 0..random_count {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            if state != 0 {
+                samples.push(state);
+            }
+        }
+
+        for v in samples {
+            for k in 0..v.count_ones() {
+                assert_eq!(
+                    select_u32(v, k),
+                    reference_select_u64(v as u64, k),
+                    "select_u32 mismatch for v={:#010x}, k={}",
+                    v,
+                    k
+                );
+            }
+        }
     }
 }
