@@ -159,11 +159,12 @@ impl FixedBitSet {
     /// written over
     #[inline(always)]
     unsafe fn grow_inner(&mut self, bits: usize, fill: MaybeUninit<SimdBlock>) {
-        // SAFETY: The data pointer and capacity were created from a Vec initially. The block
-        // len is identical to that of the original.
-        let mut data = unsafe {
-            Vec::from_raw_parts(self.data.as_ptr(), self.simd_block_len(), self.capacity)
-        };
+        // Leave a valid empty bitset behind if resize unwinds and drops the Vec.
+        let old = ManuallyDrop::new(core::mem::take(self));
+        // SAFETY: old owns the original Vec allocation and will not run Drop.
+        // Its length in blocks and capacity still describe that allocation.
+        let mut data =
+            unsafe { Vec::from_raw_parts(old.data.as_ptr(), old.simd_block_len(), old.capacity) };
         let (mut blocks, rem) = div_rem(bits, SimdBlock::BITS);
         blocks += (rem > 0) as usize;
         data.resize(blocks, fill);
