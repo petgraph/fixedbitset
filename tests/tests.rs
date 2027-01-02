@@ -1422,13 +1422,23 @@ mod bytes_input {
 #[cfg(feature = "serde")]
 fn test_deserialize_partial_trailing_chunk() {
     // 10 bytes is not a multiple of the block size on either 32 or 64-bit
-    // targets, so the last chunk is shorter than a block.
+    // targets, so the last 2 bytes form a partial trailing chunk.
     let mut data = [0u8; 10];
     data[0] = 0b0100_1100; // bits 2, 3 and 6
     data[1] = 0b0000_0001; // bit 8
-    let fb = bytes_input::deserialize(10, &data).unwrap();
+    data[8] = 0b0000_0001; // bit 64 (byte 0 of trailing 2-byte chunk)
+    data[9] = 0b1000_0000; // bit 79 (byte 1 of trailing 2-byte chunk)
+    let fb = bytes_input::deserialize(80, &data).unwrap();
+    assert_eq!(fb.len(), 80);
+    assert_eq!(fb.ones().collect::<Vec<_>>(), [2, 3, 6, 8, 64, 79]);
+    assert_eq!(fb.as_slice().last(), Some(&0x8001));
+
+    // Also verify a single partial chunk shorter than one block.
+    let short_data = [0b0100_1100, 0b0000_0001];
+    let fb = bytes_input::deserialize(10, &short_data).unwrap();
     assert_eq!(fb.len(), 10);
     assert_eq!(fb.ones().collect::<Vec<_>>(), [2, 3, 6, 8]);
+    assert_eq!(fb.as_slice(), &[0x014c]);
 }
 
 #[test]
