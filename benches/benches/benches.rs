@@ -165,6 +165,18 @@ fn iter_intersect_count(c: &mut Criterion) {
     });
 }
 
+fn iter_intersect_sparse(c: &mut Criterion) {
+    const N: usize = 1_000_000;
+    let mut dense = FixedBitSet::with_capacity(N);
+    let mut sparse = FixedBitSet::with_capacity(N);
+    dense.insert_range(..);
+    sparse.extend((0..N).step_by(1024));
+
+    c.bench_function("iter_intersection/dense_sparse", |b| {
+        b.iter(|| black_box(dense.intersection(&sparse).sum::<usize>()))
+    });
+}
+
 fn iter_difference_count(c: &mut Criterion) {
     const N: usize = 1_000_000;
     let mut fb_a = FixedBitSet::with_capacity(N);
@@ -307,6 +319,7 @@ criterion_group!(
     iter_ones_all_ones_rev,
     iter_union_count,
     iter_intersect_count,
+    iter_intersect_sparse,
     iter_difference_count,
     iter_symmetric_difference_count,
     union_count,
