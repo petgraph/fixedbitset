@@ -122,6 +122,65 @@ fn grow_and_insert_usize_max_panics() {
 
 #[test]
 #[cfg_attr(target_family = "wasm", wasm_bindgen_test)]
+fn grow_preserves_bits_and_clears_new_bits() {
+    let mut empty = FixedBitSet::new();
+    empty.grow(65);
+    assert_eq!(empty.len(), 65);
+    assert_eq!(empty.count_ones(..), 0);
+
+    for &boundary in &[32, 64, 128, 256] {
+        let mut fb = FixedBitSet::with_capacity(boundary + 1);
+        let initial = [0, boundary - 1, boundary];
+        fb.extend(initial.iter().copied());
+
+        // Growing to the current or a smaller length is a no-op.
+        fb.grow(0);
+        fb.grow(boundary + 1);
+        assert_eq!(fb.len(), boundary + 1);
+        assert_eq!(fb.ones().collect::<Vec<_>>(), initial);
+
+        // Grow across multiple block boundaries and verify existing bits are
+        // preserved while newly added bits are zeroed.
+        let new_len = 3 * boundary + 1;
+        fb.grow(new_len);
+        assert_eq!(fb.len(), new_len);
+        assert_eq!(fb.ones().collect::<Vec<_>>(), initial);
+
+        // Newly grown storage is usable up to the new length.
+        fb.insert(new_len - 1);
+        assert_eq!(
+            fb.ones().collect::<Vec<_>>(),
+            [0, boundary - 1, boundary, new_len - 1]
+        );
+    }
+}
+
+#[test]
+#[cfg(not(target_family = "wasm"))]
+fn grow_and_insert_usize_max_preserves_existing_bitset() {
+    let mut fb = FixedBitSet::with_capacity(257);
+    let initial = [0, 63, 64, 127, 128, 255, 256];
+    fb.extend(initial.iter().copied());
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        fb.grow_and_insert(usize::MAX);
+    }));
+    assert!(result.is_err());
+
+    // Existing contents remain intact and the bitset can still grow and be reused.
+    assert_eq!(fb.len(), 257);
+    assert_eq!(fb.ones().collect::<Vec<_>>(), initial);
+
+    fb.grow_and_insert(512);
+    assert_eq!(fb.len(), 513);
+    assert_eq!(
+        fb.ones().collect::<Vec<_>>(),
+        [0, 63, 64, 127, 128, 255, 256, 512]
+    );
+}
+
+#[test]
+#[cfg_attr(target_family = "wasm", wasm_bindgen_test)]
 fn test_toggle() {
     let mut fb = FixedBitSet::with_capacity(16);
     fb.toggle(1);
