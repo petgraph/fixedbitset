@@ -68,14 +68,13 @@ jobs:
       matrix:
         rust: [stable, nightly]
         runner: [macos-26, ubuntu-24.04-arm]
+        # NEON is required by the aarch64 ABI and cannot be disabled.
+        features: ["+neon"]
         include:
-          # NEON is required by the aarch64 Apple ABI and cannot be disabled.
           - runner: macos-26
             target: aarch64-apple-darwin
-            features: "+neon"
           - runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
-            features: "-neon"
     env:
       RUSTFLAGS: "-C target-feature=${{matrix.features}} -D warnings"
     steps:
