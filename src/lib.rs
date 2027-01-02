@@ -135,6 +135,19 @@ impl FixedBitSet {
         for (subblock, value) in bitset.as_mut_slice().iter_mut().zip(blocks) {
             *subblock = value;
         }
+        // Clear any bits set beyond the capacity in the final block. All other
+        // operations uphold the invariant that bits at index >= `length` are
+        // unset (e.g. `contains` and `count_ones` mask them off, and the
+        // dedicated tests assert they are not part of the set). If those bits
+        // were left set here, they would leak through `PartialEq`, `Hash` and
+        // `Ord`, which compare the raw blocks, making two logically-equal
+        // bitsets compare unequal and hash differently.
+        let rem = bits % BITS;
+        if rem != 0 {
+            if let Some(last) = bitset.as_mut_slice().last_mut() {
+                *last &= (1 << rem) - 1;
+            }
+        }
         bitset
     }
 
