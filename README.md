@@ -10,6 +10,12 @@ Please read the [API documentation here](https://docs.rs/fixedbitset/)
 
 # Recent Changes
 
+-   0.5.10
+    - [#157](https://github.com/petgraph/fixedbitset/pull/157) and [#158](https://github.com/petgraph/fixedbitset/pull/158): Make `FixedBitSet::grow` panic-safe during unwinding by leaving a valid empty bitset while the temporary `Vec` owns the buffer, and expand black-box `grow` tests across SIMD block boundaries.
+    - [#151](https://github.com/petgraph/fixedbitset/pull/151): Mask trailing bits beyond `length` in `FixedBitSet::with_capacity_and_blocks` so excess bits do not leak into iteration, counts, equality, or hashing.
+    - [#156](https://github.com/petgraph/fixedbitset/pull/156) and [#162](https://github.com/petgraph/fixedbitset/pull/162): Fix a panic when deserializing `serde` input whose trailing byte chunk is shorter than a block by zero-padding the partial block.
+    - [#152](https://github.com/petgraph/fixedbitset/pull/152): Clarify the `# Safety` documentation for `FixedBitSet::copy_bit_unchecked` to state that both `from` and `to` must be less than `self.len()`.
+    - [#159](https://github.com/petgraph/fixedbitset/pull/159): Update the ARM64 CI runner to `macos-26`.
 -   0.5.9
     - [#143](https://github.com/petgraph/fixedbitset/pull/143): Fix subtraction overflow on zero input in `Ones::last_positive_bit_and_unset` and `IntoOnes::last_positive_bit_and_unset`. Both helpers now consistently return the block width and leave zero unchanged in debug and release builds.
     - [#137](https://github.com/petgraph/fixedbitset/pull/137): Correct the `Zeroes` iterator documentation to describe unset bits and link to `FixedBitSet::zeroes`.
