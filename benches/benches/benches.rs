@@ -106,6 +106,66 @@ fn iter_ones_all_ones_rev(c: &mut Criterion) {
     });
 }
 
+fn iter_ones_nth(c: &mut Criterion) {
+    const N: usize = 1_000_000;
+    let mut fb = FixedBitSet::with_capacity(N);
+    for i in (0..N).step_by(2) {
+        fb.insert(i);
+    }
+
+    c.bench_function("iter_ones/nth", |b| {
+        b.iter(|| black_box(fb.ones().nth(black_box(250_000))))
+    });
+}
+
+fn iter_ones_nth_back(c: &mut Criterion) {
+    const N: usize = 1_000_000;
+    let mut fb = FixedBitSet::with_capacity(N);
+    for i in (0..N).step_by(2) {
+        fb.insert(i);
+    }
+
+    c.bench_function("iter_ones/nth_back", |b| {
+        b.iter(|| black_box(fb.ones().nth_back(black_box(250_000))))
+    });
+}
+
+fn iter_ones_count(c: &mut Criterion) {
+    const N: usize = 1_000_000;
+    let mut fb = FixedBitSet::with_capacity(N);
+    for i in (0..N).step_by(2) {
+        fb.insert(i);
+    }
+
+    c.bench_function("iter_ones/count", |b| {
+        b.iter(|| black_box(fb.ones().count()))
+    });
+}
+
+fn iter_zeroes_nth(c: &mut Criterion) {
+    const N: usize = 1_000_000;
+    let mut fb = FixedBitSet::with_capacity(N);
+    for i in (0..N).step_by(2) {
+        fb.insert(i);
+    }
+
+    c.bench_function("iter_zeroes/nth", |b| {
+        b.iter(|| black_box(fb.zeroes().nth(black_box(250_000))))
+    });
+}
+
+fn iter_zeroes_count(c: &mut Criterion) {
+    const N: usize = 1_000_000;
+    let mut fb = FixedBitSet::with_capacity(N);
+    for i in (0..N).step_by(2) {
+        fb.insert(i);
+    }
+
+    c.bench_function("iter_zeroes/count", |b| {
+        b.iter(|| black_box(fb.zeroes().count()))
+    });
+}
+
 fn insert_range(c: &mut Criterion) {
     const N: usize = 1_000_000;
     let mut fb = FixedBitSet::with_capacity(N);
@@ -305,6 +365,11 @@ criterion_group!(
     iter_ones_sparse,
     iter_ones_all_ones,
     iter_ones_all_ones_rev,
+    iter_ones_nth,
+    iter_ones_nth_back,
+    iter_ones_count,
+    iter_zeroes_nth,
+    iter_zeroes_count,
     iter_union_count,
     iter_intersect_count,
     iter_difference_count,
